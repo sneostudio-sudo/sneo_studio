@@ -4,3 +4,6 @@ node_modules/
 .env
 uploads/e2e-*
 .DS_Store
+.vercel
+.env*.local
+data/

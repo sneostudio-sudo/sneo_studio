@@ -1,4 +1,5 @@
-# Sneo Studio contract (stack: Node 24, node:http + node:sqlite, ZERO npm deps, vanilla JS SPAs)
+# Sneo Studio contract (stack: Node 24, node:http + @libsql/client [Turso on Vercel, local SQLite file elsewhere] + @vercel/blob for uploads on Vercel, vanilla JS SPAs)
+On Vercel: server.js is the zero-config entrypoint (exports the handler), BASE="", env TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, BLOB_READ_WRITE_TOKEN (public store), ADMIN_PASSWORD, SESSION_SECRET. Locally/VPS: npm install, then node server.js.
 Port 4820, bind 172.17.0.1 (HOST env). BASE=/sneo (env BASE_PATH). Traefik does NOT strip prefix: server serves everything under /sneo.
 Static: /sneo/ -> public/index.html (storefront, hash routing #/ #/shop #/p/:slug #/cart #/checkout #/order/:number)
         /sneo/admin/ -> public/admin/index.html ; /sneo/uploads/* -> uploads/ ; /sneo/s/* -> public/*

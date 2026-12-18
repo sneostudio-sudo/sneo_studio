@@ -1,9 +1,7 @@
 // Idempotent: skips if products exist. Generates SVG tee art into uploads/.
 const fs = require('node:fs');
 const path = require('node:path');
-const db = require('./db');
 const UP = path.join(__dirname, 'uploads');
-fs.mkdirSync(UP, { recursive: true });
 
 const BG = ['#C6FF00', '#FF2E93', '#2B3CFF', '#F4F1EA'];
 const TEE = 'M120 40 L170 20 Q200 50 230 20 L280 40 L350 100 L310 150 L280 130 L280 360 L120 360 L120 130 L90 150 L50 100 Z';
@@ -38,27 +36,32 @@ const P = [
   ['Midnight Crop', 'Crop', 849, 999, 'LIMITED', ['Black', 'Blue'], 'NIGHT', 'Night-shift crop tee, soft rib neck.'],
 ];
 
-if (db.prepare('SELECT COUNT(*) c FROM products').get().c > 0) { console.log('seed: already seeded'); process.exit(0); }
-const iP = db.prepare('INSERT INTO products(slug,name,category,price,compare_at,description,tag,images) VALUES(?,?,?,?,?,?,?,?)');
-const iV = db.prepare('INSERT INTO variants(product_id,size,color,color_hex,stock) VALUES(?,?,?,?,?)');
-db.exec('BEGIN');
-P.forEach(([name, cat, price, cmp, tag, cols, word, desc], i) => {
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const imgs = cols.map((c, j) => {
-    const f = `${slug}-${c.toLowerCase()}.svg`;
-    fs.writeFileSync(path.join(UP, f), art(i + j, name, COL[c], word, cat));
-    return '/uploads/' + f;
+async function seed() {
+  const { tx } = require('./db');
+  await tx(async (q) => {
+    if ((await q('SELECT COUNT(*) c FROM products').get()).c > 0) return console.log('seed: already seeded');
+    const iP = q('INSERT INTO products(slug,name,category,price,compare_at,description,tag,images) VALUES(?,?,?,?,?,?,?,?)');
+    const iV = q('INSERT INTO variants(product_id,size,color,color_hex,stock) VALUES(?,?,?,?,?)');
+    for (const [i, [name, cat, price, cmp, tag, cols, word, desc]] of P.entries()) {
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const imgs = cols.map((c, j) => {
+        const f = path.join(UP, `${slug}-${c.toLowerCase()}.svg`);
+        if (!fs.existsSync(f)) fs.writeFileSync(f, art(i + j, name, COL[c], word, cat)); // art ships in repo; read-only FS on Vercel
+        return '/uploads/' + path.basename(f);
+      });
+      const pid = (await iP.run(slug, name, cat, price, cmp || null, desc, tag, JSON.stringify(imgs))).lastInsertRowid;
+      for (const [j, c] of cols.entries()) for (const [k, s] of SIZES.entries()) {
+        let stock = 3 + ((i * 7 + j * 5 + k * 3) % 18);
+        if (i === 2 && j === 0 && k > 2) stock = 0;          // Hot Pink Crop pink L+ out
+        if (i === 5 && j === 1) stock = k === 0 ? 2 : 0;     // Star Power pink: sold out mostly
+        if (i === 0 && k === 4) stock = j ? 0 : 3;           // Loud Mouth XXL
+        if (i === 8 && k === 1) stock = 1;                   // low
+        if (i === 9) stock = k % 2 ? 4 : stock;              // low-ish
+        await iV.run(pid, s, c, COL[c], stock);
+      }
+    }
+    console.log('seed: done');
   });
-  const pid = iP.run(slug, name, cat, price, cmp || null, desc, tag, JSON.stringify(imgs)).lastInsertRowid;
-  cols.forEach((c, j) => SIZES.forEach((s, k) => {
-    let stock = 3 + ((i * 7 + j * 5 + k * 3) % 18);
-    if (i === 2 && j === 0 && k > 2) stock = 0;          // Hot Pink Crop pink L+ out
-    if (i === 5 && j === 1) stock = k === 0 ? 2 : 0;     // Star Power pink: sold out mostly
-    if (i === 0 && k === 4) stock = j ? 0 : 3;           // Loud Mouth XXL
-    if (i === 8 && k === 1) stock = 1;                   // low
-    if (i === 9) stock = k % 2 ? 4 : stock;              // low-ish
-    iV.run(pid, s, c, COL[c], stock);
-  }));
-});
-db.exec('COMMIT');
-console.log('seed: done');
+}
+module.exports = { seed };
+if (require.main === module) require('./db').init().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });

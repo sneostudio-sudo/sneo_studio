@@ -11,11 +11,13 @@ try {
   }
 } catch {}
 const PORT = +process.env.PORT || 4820, HOST = process.env.HOST || '172.17.0.1';
-const BASE = process.env.BASE_PATH ?? '/sneo';
-const ADMIN_PW = process.env.ADMIN_PASSWORD || '', SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const BASE = process.env.BASE_PATH ?? (process.env.VERCEL ? '' : '/sneo');
+const ADMIN_PW = process.env.ADMIN_PASSWORD || '';
+// serverless: each instance must agree on the secret, so derive from the password when SESSION_SECRET is unset
+const SECRET = process.env.SESSION_SECRET || (ADMIN_PW ? crypto.createHash('sha256').update('sneo-session:' + ADMIN_PW).digest('hex') : crypto.randomBytes(32).toString('hex'));
 if (!ADMIN_PW) console.warn('ADMIN_PASSWORD not set: admin login disabled');
 
-const db = require('./db');
+const { q, tx, init } = require('./db');
 const { charge } = require('./payment');
 const mailer = require('./mailer');
 const SIZES = ['S', 'M', 'L', 'XL', 'XXL'], CATS = ['Oversized', 'Graphic', 'Basics', 'Crop', 'Polo'];
@@ -26,8 +28,6 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': '
 
 class HttpErr extends Error { constructor(s, m) { super(m); this.status = s; } }
 const bad = (m, s = 400) => { throw new HttpErr(s, m); };
-const q = (sql) => db.prepare(sql);
-const tx = (fn) => { db.exec('BEGIN IMMEDIATE'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
 
 const img = (u) => (u.startsWith('/uploads/') ? BASE + u : u);
 const unimg = (u) => (BASE && u.startsWith(BASE + '/uploads/') ? u.slice(BASE.length) : u);
@@ -51,31 +51,31 @@ function shape(p, variants, full) {
   }
   return o;
 }
-function listProducts(admin, where = '', args = []) {
-  const ps = q(`SELECT * FROM products ${admin ? '' : 'WHERE active=1'} ${where} ORDER BY id`).all(...args);
-  const vs = q('SELECT * FROM variants ORDER BY id').all();
+async function listProducts(admin) {
+  const ps = await q(`SELECT * FROM products ${admin ? '' : 'WHERE active=1'} ORDER BY id`).all();
+  const vs = await q('SELECT * FROM variants ORDER BY id').all();
   return ps.map((p) => {
     const o = shape(p, vs, admin);
     if (admin) { o.active = !!p.active; o.totalStock = o.variants.reduce((a, v) => a + v.stock, 0); o.variants = o.variants.map((v) => ({ ...v, colorHex: o.colorHex[v.color] })); }
     return o;
   });
 }
-function getProduct(where, arg, admin) {
-  const p = q(`SELECT * FROM products WHERE ${where}` + (admin ? '' : ' AND active=1')).get(arg);
+async function getProduct(where, arg, admin) {
+  const p = await q(`SELECT * FROM products WHERE ${where}` + (admin ? '' : ' AND active=1')).get(arg);
   if (!p) bad('not found', 404);
-  const o = shape(p, q('SELECT * FROM variants WHERE product_id=? ORDER BY id').all(p.id), true);
+  const o = shape(p, await q('SELECT * FROM variants WHERE product_id=? ORDER BY id').all(p.id), true);
   if (admin) { o.active = !!p.active; o.totalStock = o.variants.reduce((a, v) => a + v.stock, 0); o.variants = o.variants.map((v) => ({ ...v, colorHex: o.colorHex[v.color] })); }
   return o;
 }
 
 // --- cart / orders ---
-function quote(items) {
+async function quote(items) {
   if (!Array.isArray(items) || !items.length || items.length > 50) bad('cart empty');
   const out = []; let subtotal = 0;
   for (const it of items) {
     const id = int(it?.variantId), qty = int(it?.qty);
     if (!(id > 0) || !(qty >= 1 && qty <= 20)) bad('invalid item');
-    const r = q(`SELECT v.id,v.size,v.color,v.stock,p.id pid,p.slug,p.name,p.price,p.images FROM variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND p.active=1`).get(id);
+    const r = await q(`SELECT v.id,v.size,v.color,v.stock,p.id pid,p.slug,p.name,p.price,p.images FROM variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND p.active=1`).get(id);
     if (!r) bad('item unavailable', 404);
     out.push({ variantId: r.id, qty, productId: r.pid, slug: r.slug, name: r.name, size: r.size, color: r.color, price: r.price, image: img(JSON.parse(r.images)[0] || ''), stock: r.stock });
     subtotal += r.price * qty;
@@ -94,24 +94,24 @@ async function placeOrder(b) {
   // merge duplicate variants
   const m = new Map();
   for (const it of b.items || []) m.set(int(it?.variantId), (m.get(int(it?.variantId)) || 0) + int(it?.qty));
-  const qt = quote([...m].map(([variantId, qty]) => ({ variantId, qty })));
+  const qt = await quote([...m].map(([variantId, qty]) => ({ variantId, qty })));
   const pay = await charge({ amount: qt.total, email: f.email });
   if (!pay.ok) bad('payment failed', 402);
-  return tx(() => {
+  return tx(async (q) => {
     const dec = q('UPDATE variants SET stock=stock-? WHERE id=? AND stock>=?');
-    for (const it of qt.items) if (dec.run(it.qty, it.variantId, it.qty).changes !== 1) bad(`${it.name} (${it.size}/${it.color}) is out of stock`, 409);
+    for (const it of qt.items) if ((await dec.run(it.qty, it.variantId, it.qty)).changes !== 1) bad(`${it.name} (${it.size}/${it.color}) is out of stock`, 409);
     let number, tries = 0;
-    do { number = 'SNEO-' + crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 6); } while (q('SELECT 1 FROM orders WHERE number=?').get(number) && ++tries < 10);
-    const oid = q('INSERT INTO orders(number,name,email,phone,address,city,pincode,subtotal,shipping,total,status,payment_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(number, f.name, f.email, f.phone, f.address, f.city, f.pincode, qt.subtotal, qt.shipping, qt.total, 'paid', pay.ref).lastInsertRowid;
+    do { number = 'SNEO-' + crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 6); } while ((await q('SELECT 1 FROM orders WHERE number=?').get(number)) && ++tries < 10);
+    const oid = (await q('INSERT INTO orders(number,name,email,phone,address,city,pincode,subtotal,shipping,total,status,payment_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(number, f.name, f.email, f.phone, f.address, f.city, f.pincode, qt.subtotal, qt.shipping, qt.total, 'paid', pay.ref)).lastInsertRowid;
     const ii = q('INSERT INTO order_items(order_id,variant_id,product_id,name,size,color,price,qty,image) VALUES(?,?,?,?,?,?,?,?,?)');
-    for (const it of qt.items) ii.run(oid, it.variantId, it.productId, it.name, it.size, it.color, it.price, it.qty, it.image.startsWith(BASE) ? it.image.slice(BASE.length) : it.image);
-    mailer.send(f.email, `Order ${number} confirmed`, `Thanks ${f.name}! Your Sneo order ${number} (Rs ${qt.total}) is confirmed.`);
+    for (const it of qt.items) await ii.run(oid, it.variantId, it.productId, it.name, it.size, it.color, it.price, it.qty, unimg(it.image));
+    await mailer.send(q, f.email, `Order ${number} confirmed`, `Thanks ${f.name}! Your Sneo order ${number} (Rs ${qt.total}) is confirmed.`);
     return { number, total: qt.total, status: 'paid' };
   });
 }
-function orderOut(o) {
-  const items = q('SELECT variant_id variantId,product_id productId,name,size,color,price,qty,image FROM order_items WHERE order_id=?').all(o.id).map((i) => ({ ...i, image: img(i.image || '') }));
+async function orderOut(o) {
+  const items = (await q('SELECT variant_id variantId,product_id productId,name,size,color,price,qty,image FROM order_items WHERE order_id=?').all(o.id)).map((i) => ({ ...i, image: img(i.image || '') }));
   return { id: o.id, number: o.number, name: o.name, email: o.email, phone: o.phone, address: o.address, city: o.city, pincode: o.pincode, subtotal: o.subtotal, shipping: o.shipping, total: o.total, status: o.status, paymentRef: o.payment_ref, createdAt: o.created_at, items };
 }
 
@@ -148,49 +148,50 @@ function validProduct(b) {
   });
   return { name, slug: str(b.slug, 80) ? slugify(b.slug) : slugify(name), category, price, cmp, description: str(b.description, 2000), tag: str(b.tag, 20), images: JSON.stringify(images), active: b.active === false ? 0 : 1, vs };
 }
-function saveProduct(id, b) {
+async function saveProduct(id, b) {
   const p = validProduct(b);
-  return tx(() => {
+  id = await tx(async (q) => {
     try {
       if (id) {
-        if (!q('SELECT 1 FROM products WHERE id=?').get(id)) bad('not found', 404);
-        q('UPDATE products SET slug=?,name=?,category=?,price=?,compare_at=?,description=?,tag=?,images=?,active=? WHERE id=?').run(p.slug, p.name, p.category, p.price, p.cmp || null, p.description, p.tag, p.images, p.active, id);
+        if (!(await q('SELECT 1 FROM products WHERE id=?').get(id))) bad('not found', 404);
+        await q('UPDATE products SET slug=?,name=?,category=?,price=?,compare_at=?,description=?,tag=?,images=?,active=? WHERE id=?').run(p.slug, p.name, p.category, p.price, p.cmp || null, p.description, p.tag, p.images, p.active, id);
       } else {
-        id = q('INSERT INTO products(slug,name,category,price,compare_at,description,tag,images,active) VALUES(?,?,?,?,?,?,?,?,?)').run(p.slug, p.name, p.category, p.price, p.cmp || null, p.description, p.tag, p.images, p.active).lastInsertRowid;
+        id = (await q('INSERT INTO products(slug,name,category,price,compare_at,description,tag,images,active) VALUES(?,?,?,?,?,?,?,?,?)').run(p.slug, p.name, p.category, p.price, p.cmp || null, p.description, p.tag, p.images, p.active)).lastInsertRowid;
       }
-      const existing = q('SELECT id FROM variants WHERE product_id=?').all(id).map((r) => r.id);
+      const existing = (await q('SELECT id FROM variants WHERE product_id=?').all(id)).map((r) => r.id);
       const keep = new Set();
       for (const v of p.vs) {
-        if (v.id && existing.includes(v.id)) { q('UPDATE variants SET size=?,color=?,color_hex=?,stock=? WHERE id=?').run(v.size, v.color, v.hex, v.stock, v.id); keep.add(v.id); }
-        else keep.add(q('INSERT INTO variants(product_id,size,color,color_hex,stock) VALUES(?,?,?,?,?)').run(id, v.size, v.color, v.hex, v.stock).lastInsertRowid);
+        if (v.id && existing.includes(v.id)) { await q('UPDATE variants SET size=?,color=?,color_hex=?,stock=? WHERE id=?').run(v.size, v.color, v.hex, v.stock, v.id); keep.add(v.id); }
+        else keep.add((await q('INSERT INTO variants(product_id,size,color,color_hex,stock) VALUES(?,?,?,?,?)').run(id, v.size, v.color, v.hex, v.stock)).lastInsertRowid);
       }
       for (const vid of existing) if (!keep.has(vid)) {
-        if (q('SELECT 1 FROM order_items WHERE variant_id=?').get(vid)) q('UPDATE variants SET stock=0 WHERE id=?').run(vid);
-        else q('DELETE FROM variants WHERE id=?').run(vid);
+        if (await q('SELECT 1 FROM order_items WHERE variant_id=?').get(vid)) await q('UPDATE variants SET stock=0 WHERE id=?').run(vid);
+        else await q('DELETE FROM variants WHERE id=?').run(vid);
       }
     } catch (e) { if (/UNIQUE/.test(e.message)) bad('slug or variant (size+color) already exists', 409); throw e; }
-    return getProduct('id=?', id, true);
+    return id;
   });
+  return getProduct('id=?', id, true);
 }
-function stats() {
+async function stats() {
   const day = new Date().toISOString().slice(0, 10);
   const live = "status!='cancelled'";
   const salesByDay = [];
-  const rows = Object.fromEntries(q(`SELECT date(created_at) d, SUM(total) r FROM orders WHERE ${live} AND date(created_at)>=date('now','-13 day') GROUP BY d`).all().map((r) => [r.d, r.r]));
+  const rows = Object.fromEntries((await q(`SELECT date(created_at) d, SUM(total) r FROM orders WHERE ${live} AND date(created_at)>=date('now','-13 day') GROUP BY d`).all()).map((r) => [r.d, r.r]));
   for (let i = 13; i >= 0; i--) { const d = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10); salesByDay.push({ day: d, revenue: rows[d] || 0 }); }
   return {
-    revenue: q(`SELECT COALESCE(SUM(total),0) r FROM orders WHERE ${live}`).get().r,
-    ordersToday: q(`SELECT COUNT(*) c FROM orders WHERE date(created_at)=?`).get(day).c,
-    ordersTotal: q('SELECT COUNT(*) c FROM orders').get().c,
-    pendingOrders: q("SELECT COUNT(*) c FROM orders WHERE status IN ('placed','paid','packed')").get().c,
-    lowStock: q(`SELECT v.id variantId,p.name product,v.size,v.color,v.stock FROM variants v JOIN products p ON p.id=v.product_id WHERE v.stock<=? AND v.stock>0 ORDER BY v.stock,p.name`).all(LOW),
-    outOfStock: q('SELECT COUNT(*) c FROM variants WHERE stock=0').get().c,
-    waitlistTotal: q('SELECT COUNT(*) c FROM waitlist WHERE notified_at IS NULL').get().c,
+    revenue: (await q(`SELECT COALESCE(SUM(total),0) r FROM orders WHERE ${live}`).get()).r,
+    ordersToday: (await q(`SELECT COUNT(*) c FROM orders WHERE date(created_at)=?`).get(day)).c,
+    ordersTotal: (await q('SELECT COUNT(*) c FROM orders').get()).c,
+    pendingOrders: (await q("SELECT COUNT(*) c FROM orders WHERE status IN ('placed','paid','packed')").get()).c,
+    lowStock: await q(`SELECT v.id variantId,p.name product,v.size,v.color,v.stock FROM variants v JOIN products p ON p.id=v.product_id WHERE v.stock<=? AND v.stock>0 ORDER BY v.stock,p.name`).all(LOW),
+    outOfStock: (await q('SELECT COUNT(*) c FROM variants WHERE stock=0').get()).c,
+    waitlistTotal: (await q('SELECT COUNT(*) c FROM waitlist WHERE notified_at IS NULL').get()).c,
     salesByDay,
-    topProducts: q(`SELECT i.name, SUM(i.qty) units FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.status!='cancelled' GROUP BY i.name ORDER BY units DESC LIMIT 5`).all(),
+    topProducts: await q(`SELECT i.name, SUM(i.qty) units FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.status!='cancelled' GROUP BY i.name ORDER BY units DESC LIMIT 5`).all(),
   };
 }
-const waitCount = (vid) => q('SELECT COUNT(*) c FROM waitlist WHERE variant_id=? AND notified_at IS NULL').get(vid).c;
+const waitCount = async (vid) => (await q('SELECT COUNT(*) c FROM waitlist WHERE variant_id=? AND notified_at IS NULL').get(vid)).c;
 
 // --- http plumbing ---
 function body(req, max = 1e6, raw = false) {
@@ -226,31 +227,31 @@ async function api(req, res, m, p, url) {
   // public
   if (m === 'GET' && p === '/api/products') {
     const c = url.searchParams.get('category'), s = url.searchParams.get('size'), col = url.searchParams.get('color'), t = (url.searchParams.get('q') || '').toLowerCase();
-    return send(res, 200, listProducts(false).filter((x) => (!c || x.category === c) && (!s || x.sizes.includes(s)) && (!col || x.colors.includes(col)) && (!t || (x.name + ' ' + x.description + ' ' + x.category).toLowerCase().includes(t))));
+    return send(res, 200, (await listProducts(false)).filter((x) => (!c || x.category === c) && (!s || x.sizes.includes(s)) && (!col || x.colors.includes(col)) && (!t || (x.name + ' ' + x.description + ' ' + x.category).toLowerCase().includes(t))));
   }
-  if (m === 'GET' && (r = /^\/api\/products\/([^/]+)$/.exec(p))) return send(res, 200, getProduct('slug=?', r[1]));
+  if (m === 'GET' && (r = /^\/api\/products\/([^/]+)$/.exec(p))) return send(res, 200, await getProduct('slug=?', r[1]));
   if (m === 'GET' && p === '/api/meta') {
-    const colors = q('SELECT v.color name, MIN(v.color_hex) hex FROM variants v JOIN products p ON p.id=v.product_id WHERE p.active=1 GROUP BY v.color ORDER BY v.color').all();
+    const colors = await q('SELECT v.color name, MIN(v.color_hex) hex FROM variants v JOIN products p ON p.id=v.product_id WHERE p.active=1 GROUP BY v.color ORDER BY v.color').all();
     return send(res, 200, { categories: CATS, sizes: SIZES, colors });
   }
-  if (m === 'POST' && p === '/api/cart/quote') return send(res, 200, quote((await body(req)).items));
+  if (m === 'POST' && p === '/api/cart/quote') return send(res, 200, await quote((await body(req)).items));
   if (m === 'POST' && p === '/api/orders') return send(res, 201, await placeOrder(await body(req)));
   if (m === 'GET' && (r = /^\/api\/orders\/([A-Za-z0-9-]+)$/.exec(p))) {
-    const o = q('SELECT * FROM orders WHERE number=?').get(r[1].toUpperCase());
-    return o ? send(res, 200, orderOut(o)) : bad('not found', 404);
+    const o = await q('SELECT * FROM orders WHERE number=?').get(r[1].toUpperCase());
+    return o ? send(res, 200, await orderOut(o)) : bad('not found', 404);
   }
   if (m === 'POST' && p === '/api/notify') {
     const b = await body(req), vid = int(b.variantId), email = str(b.email, 150).toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) bad('valid email required');
-    const v = q('SELECT stock FROM variants WHERE id=?').get(vid);
+    const v = await q('SELECT stock FROM variants WHERE id=?').get(vid);
     if (!v) bad('not found', 404);
     if (v.stock > 0) bad('item is in stock', 409);
-    q('INSERT OR IGNORE INTO waitlist(variant_id,email) VALUES(?,?)').run(vid, email);
+    await q('INSERT OR IGNORE INTO waitlist(variant_id,email) VALUES(?,?)').run(vid, email);
     return send(res, 200, { ok: true });
   }
   // admin
   if (p === '/api/admin/login' && m === 'POST') {
-    const ip = req.socket.remoteAddress;
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0].trim();
     if (limited(ip)) bad('too many attempts, try later', 429);
     const pw = (await body(req)).password;
     if (!ADMIN_PW || typeof pw !== 'string' || !safeEq(pw, ADMIN_PW)) { fail(ip); bad('wrong password', 401); }
@@ -262,17 +263,17 @@ async function api(req, res, m, p, url) {
     if (m !== 'GET' && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) bad('bad origin', 403);
     if (!isAdmin(req)) bad('unauthorized', 401);
     if (p === '/api/admin/me' && m === 'GET') return send(res, 200, { ok: true, admin: true });
-    if (p === '/api/admin/stats' && m === 'GET') return send(res, 200, stats());
-    if (p === '/api/admin/products' && m === 'GET') return send(res, 200, listProducts(true));
-    if (p === '/api/admin/products' && m === 'POST') return send(res, 201, saveProduct(null, await body(req)));
+    if (p === '/api/admin/stats' && m === 'GET') return send(res, 200, await stats());
+    if (p === '/api/admin/products' && m === 'GET') return send(res, 200, await listProducts(true));
+    if (p === '/api/admin/products' && m === 'POST') return send(res, 201, await saveProduct(null, await body(req)));
     if ((r = /^\/api\/admin\/products\/(\d+)$/.exec(p))) {
       const id = +r[1];
-      if (m === 'GET') return send(res, 200, getProduct('id=?', id, true));
-      if (m === 'PUT') return send(res, 200, saveProduct(id, await body(req)));
+      if (m === 'GET') return send(res, 200, await getProduct('id=?', id, true));
+      if (m === 'PUT') return send(res, 200, await saveProduct(id, await body(req)));
       if (m === 'DELETE') {
-        if (!q('SELECT 1 FROM products WHERE id=?').get(id)) bad('not found', 404);
-        if (q('SELECT 1 FROM order_items WHERE product_id=?').get(id)) { q('UPDATE products SET active=0 WHERE id=?').run(id); return send(res, 200, { ok: true, archived: true }); }
-        q('DELETE FROM products WHERE id=?').run(id);
+        if (!(await q('SELECT 1 FROM products WHERE id=?').get(id))) bad('not found', 404);
+        if (await q('SELECT 1 FROM order_items WHERE product_id=?').get(id)) { await q('UPDATE products SET active=0 WHERE id=?').run(id); return send(res, 200, { ok: true, archived: true }); }
+        await q('DELETE FROM products WHERE id=?').run(id);
         return send(res, 200, { ok: true });
       }
     }
@@ -284,47 +285,53 @@ async function api(req, res, m, p, url) {
       if (!buf.length) bad('empty body');
       if (ext === '.svg' && /<script|on\w+\s*=|javascript:/i.test(buf.toString('utf8'))) bad('unsafe svg');
       const fn = slugify(path.basename(name, ext)) + '-' + crypto.randomBytes(3).toString('hex') + ext;
+      if (process.env.BLOB_READ_WRITE_TOKEN) {
+        const { put } = require('@vercel/blob');
+        const b = await put('uploads/' + fn, buf, { access: 'public', contentType: MIME[ext] });
+        return send(res, 201, { url: b.url });
+      }
+      if (process.env.VERCEL) bad('uploads need Vercel Blob: add a Blob store to this project', 503);
       fs.writeFileSync(path.join(UPL, fn), buf);
       return send(res, 201, { url: `${BASE}/uploads/${fn}` });
     }
     if ((r = /^\/api\/admin\/variants\/(\d+)$/.exec(p)) && m === 'PATCH') {
       const stock = int((await body(req)).stock);
       if (!(stock >= 0 && stock <= 100000)) bad('invalid stock');
-      if (q('UPDATE variants SET stock=? WHERE id=?').run(stock, +r[1]).changes !== 1) bad('not found', 404);
-      return send(res, 200, { ok: true, stock, waitlist: waitCount(+r[1]) });
+      if ((await q('UPDATE variants SET stock=? WHERE id=?').run(stock, +r[1])).changes !== 1) bad('not found', 404);
+      return send(res, 200, { ok: true, stock, waitlist: await waitCount(+r[1]) });
     }
     if (p === '/api/admin/orders' && m === 'GET') {
       const s = url.searchParams.get('status');
-      const rows = s ? q('SELECT * FROM orders WHERE status=? ORDER BY id DESC').all(s) : q('SELECT * FROM orders ORDER BY id DESC').all();
-      return send(res, 200, rows.map(orderOut));
+      const rows = s ? await q('SELECT * FROM orders WHERE status=? ORDER BY id DESC').all(s) : await q('SELECT * FROM orders ORDER BY id DESC').all();
+      return send(res, 200, await Promise.all(rows.map(orderOut)));
     }
     if ((r = /^\/api\/admin\/orders\/(\d+)$/.exec(p))) {
-      const o = q('SELECT * FROM orders WHERE id=?').get(+r[1]);
+      const o = await q('SELECT * FROM orders WHERE id=?').get(+r[1]);
       if (!o) bad('not found', 404);
-      if (m === 'GET') return send(res, 200, orderOut(o));
+      if (m === 'GET') return send(res, 200, await orderOut(o));
       if (m === 'PATCH') {
         const s = (await body(req)).status;
         if (!STATUSES.includes(s)) bad('invalid status');
-        tx(() => {
-          const cur = q('SELECT status FROM orders WHERE id=?').get(o.id).status;
-          if (s === 'cancelled' && cur !== 'cancelled') for (const i of q('SELECT variant_id,qty FROM order_items WHERE order_id=?').all(o.id)) q('UPDATE variants SET stock=stock+? WHERE id=?').run(i.qty, i.variant_id);
-          if (cur === 'cancelled' && s !== 'cancelled') for (const i of q('SELECT variant_id,qty FROM order_items WHERE order_id=?').all(o.id)) if (q('UPDATE variants SET stock=stock-? WHERE id=? AND stock>=?').run(i.qty, i.variant_id, i.qty).changes !== 1) bad('cannot reinstate: insufficient stock', 409);
-          q('UPDATE orders SET status=? WHERE id=?').run(s, o.id);
+        await tx(async (q) => {
+          const cur = (await q('SELECT status FROM orders WHERE id=?').get(o.id)).status;
+          if (s === 'cancelled' && cur !== 'cancelled') for (const i of await q('SELECT variant_id,qty FROM order_items WHERE order_id=?').all(o.id)) await q('UPDATE variants SET stock=stock+? WHERE id=?').run(i.qty, i.variant_id);
+          if (cur === 'cancelled' && s !== 'cancelled') for (const i of await q('SELECT variant_id,qty FROM order_items WHERE order_id=?').all(o.id)) if ((await q('UPDATE variants SET stock=stock-? WHERE id=? AND stock>=?').run(i.qty, i.variant_id, i.qty)).changes !== 1) bad('cannot reinstate: insufficient stock', 409);
+          await q('UPDATE orders SET status=? WHERE id=?').run(s, o.id);
         });
-        return send(res, 200, orderOut(q('SELECT * FROM orders WHERE id=?').get(o.id)));
+        return send(res, 200, await orderOut(await q('SELECT * FROM orders WHERE id=?').get(o.id)));
       }
     }
     if (p === '/api/admin/waitlist' && m === 'GET') {
-      const vs = q(`SELECT v.id variantId,p.id productId,p.name product,v.size,v.color,v.stock FROM variants v JOIN products p ON p.id=v.product_id WHERE v.id IN (SELECT variant_id FROM waitlist) ORDER BY v.id`).all();
+      const vs = await q(`SELECT v.id variantId,p.id productId,p.name product,v.size,v.color,v.stock FROM variants v JOIN products p ON p.id=v.product_id WHERE v.id IN (SELECT variant_id FROM waitlist) ORDER BY v.id`).all();
       const em = q('SELECT email,created_at createdAt,notified_at notifiedAt FROM waitlist WHERE variant_id=? ORDER BY id');
-      return send(res, 200, vs.map((v) => { const emails = em.all(v.variantId); return { ...v, count: emails.length, emails }; }));
+      return send(res, 200, await Promise.all(vs.map(async (v) => { const emails = await em.all(v.variantId); return { ...v, count: emails.length, emails }; })));
     }
     if ((r = /^\/api\/admin\/notify\/(\d+)$/.exec(p)) && m === 'POST') {
-      const v = q('SELECT v.id,v.size,v.color,v.stock,p.name,p.slug FROM variants v JOIN products p ON p.id=v.product_id WHERE v.id=?').get(+r[1]);
+      const v = await q('SELECT v.id,v.size,v.color,v.stock,p.name,p.slug FROM variants v JOIN products p ON p.id=v.product_id WHERE v.id=?').get(+r[1]);
       if (!v) bad('not found', 404);
       if (v.stock <= 0) bad('variant has no stock', 409);
-      const pend = q('SELECT id,email FROM waitlist WHERE variant_id=? AND notified_at IS NULL').all(v.id);
-      tx(() => { for (const w of pend) { mailer.send(w.email, `${v.name} (${v.size}/${v.color}) is back!`, `Good news: ${v.name} in ${v.size}/${v.color} is back in stock. Grab it: ${BASE}/#/p/${v.slug}`); q("UPDATE waitlist SET notified_at=CURRENT_TIMESTAMP WHERE id=?").run(w.id); } });
+      const pend = await q('SELECT id,email FROM waitlist WHERE variant_id=? AND notified_at IS NULL').all(v.id);
+      await tx(async (q) => { for (const w of pend) { await mailer.send(q, w.email, `${v.name} (${v.size}/${v.color}) is back!`, `Good news: ${v.name} in ${v.size}/${v.color} is back in stock. Grab it: ${BASE}/#/p/${v.slug}`); await q("UPDATE waitlist SET notified_at=CURRENT_TIMESTAMP WHERE id=?").run(w.id); } });
       return send(res, 200, { sent: pend.length });
     }
     bad('not found', 404);
@@ -332,8 +339,9 @@ async function api(req, res, m, p, url) {
   bad('not found', 404);
 }
 
-http.createServer(async (req, res) => {
+async function handler(req, res) {
   try {
+    await init();
     const url = new URL(req.url, 'http://x');
     let p = decodeURIComponent(url.pathname);
     const m = req.method;
@@ -355,4 +363,6 @@ http.createServer(async (req, res) => {
     console.error(e);
     send(res, 500, { error: 'server error' });
   }
-}).listen(PORT, HOST, () => console.log(`sneo-studio on http://${HOST}:${PORT}${BASE}/`));
+}
+module.exports = handler;
+if (require.main === module) http.createServer(handler).listen(PORT, HOST, () => console.log(`sneo-studio on http://${HOST}:${PORT}${BASE}/`));
