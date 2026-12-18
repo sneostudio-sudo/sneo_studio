@@ -1,0 +1,10 @@
+[Unit]
+Description=Sneo Studio store
+After=network.target
+[Service]
+WorkingDirectory=/root/.openclaw/workspace/sneo-studio
+ExecStart=/opt/node-24/bin/node server.js
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

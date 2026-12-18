@@ -1,0 +1,14 @@
+# Sneo Studio at closdex.com/sneo -> 172.17.0.1:4820, no stripPrefix (app serves under /sneo)
+[http.routers.sneo]
+  rule = "(Host(`closdex.com`) || Host(`www.closdex.com`)) && PathPrefix(`/sneo`)"
+  service = "sneo"
+  entryPoints = ["websecure"]
+  priority = 25
+  [http.routers.sneo.tls]
+    certResolver = "challenger"
+    [[http.routers.sneo.tls.domains]]
+      main = "closdex.com"
+      sans = ["www.closdex.com"]
+[http.services.sneo.loadBalancer]
+  [[http.services.sneo.loadBalancer.servers]]
+    url = "http://172.17.0.1:4820"
