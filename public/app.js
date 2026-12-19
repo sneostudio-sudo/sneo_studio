@@ -138,7 +138,7 @@ async function home() {
   const [ps] = await Promise.all([api('/products'), metaP]);
   const feat = ps.filter(p => p.tag).slice(0, 4), fresh = ps.slice(-4).reverse();
   main.innerHTML = `<div class="page">
-  <section class="hero"><span class="pill">Winter drop · Limited pieces</span><h1>Clothing beyond<br>the ordinary.</h1>
+  <section class="hero"><span class="pill">Winter drop · Limited pieces</span><h1>Clothing beyond<br><em>the ordinary.</em></h1>
   <p>Premium cotton, art-first prints, made in small runs. Once it's gone, it's gone.</p>
   <a class="btn" href="#/shop">Shop now</a></section>
   <section class="wrap"><div class="sec-h rv"><div><span class="pill">New Arrivals</span><h2>Featured Product</h2></div><a class="btn sm" href="#/shop">See all</a></div>
