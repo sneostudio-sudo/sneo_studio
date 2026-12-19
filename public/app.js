@@ -144,9 +144,7 @@ async function home() {
   <section class="wrap"><div class="sec-h rv"><div><span class="pill">New Arrivals</span><h2>Featured Product</h2></div><a class="btn sm" href="#/shop">See all</a></div>
   <div class="grid four">${(feat.length ? feat : ps.slice(0, 4)).map(card).join('') || '<div class="empty">Drops loading soon</div>'}</div></section>
   <section class="wrap"><div class="sec-h rv"><div><span class="pill">Just dropped</span><h2>Fresh off the press</h2></div></div>
-  <div class="grid four">${fresh.map(card).join('')}</div></section>
-  <section class="wrap"><div class="sec-h rv"><div><span class="pill">Explore</span><h2>Shop by category</h2></div></div>
-  <div class="cats">${meta.categories.map(c => `<a class="cat rv" href="#/shop?category=${encodeURIComponent(c)}">${esc(c)}</a>`).join('')}</div></section></div>`;
+  <div class="grid four">${fresh.map(card).join('')}</div></section></div>`;
 }
 
 function parseQ() { const q = location.hash.split('?')[1] || ''; return Object.fromEntries(new URLSearchParams(q)); }
