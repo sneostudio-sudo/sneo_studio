@@ -176,7 +176,7 @@ h1,h2,h3,.disp{text-transform:none;font-weight:600;letter-spacing:-.01em;line-he
 .nav{background:rgba(250,247,242,.92);backdrop-filter:blur(10px);border-bottom:1px solid #e9e2d6;gap:2rem}
 .logo{font:500 1.35rem var(--serif);letter-spacing:.25em;margin-right:0;display:flex;align-items:center;gap:.6rem}
 .logo .mk{height:1.9rem;width:auto}
-.flogo{height:.9em;width:auto;display:inline-block;margin-right:.3em;vertical-align:-.05em}
+.flogo{height:.6em;width:auto;display:inline-block;margin-right:.3em;vertical-align:.1em}
 .nav nav{margin-right:auto}.nav nav a{text-transform:none;font-weight:400;font-size:1rem}
 .nav nav a:hover{background:none;box-shadow:none;color:var(--clay)}
 .cartbtn,.btn{background:var(--ink);color:var(--paper);border:0;border-radius:999px;box-shadow:none;text-transform:none;font-weight:500;letter-spacing:.02em;padding:.75rem 1.6rem}
