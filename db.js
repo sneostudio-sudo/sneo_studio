@@ -53,6 +53,7 @@ let ready;
 const init = () => (ready ??= (async () => {
   await client.executeMultiple(SCHEMA);
   if ((await q('SELECT COUNT(*) c FROM products').get()).c === 0) await require('./seed').seed();
+  await require('./seed').catalogV2();
 })().catch((e) => { ready = null; throw e; }));
 
 module.exports = { q, tx, init, client };

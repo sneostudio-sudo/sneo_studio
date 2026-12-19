@@ -65,3 +65,27 @@ async function seed() {
 }
 module.exports = { seed };
 if (require.main === module) require('./db').init().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+
+// Catalogue v2 (POPSHOT, 2026-12-19): hide old demo tees, list the 4 sweatshirts. Runs once.
+const V2 = [
+  ['Deep Water Sweatshirt', 'sneo-fish-sweat.jpg', 'Bold fish silhouette on raw white brush strokes. Heavy cotton crew, relaxed fit.'],
+  ['Many Faces Sweatshirt', 'sneo-faces-sweat.jpg', 'Hand-drawn line-art faces in burnt gold. Heavy cotton crew, relaxed fit.'],
+  ['Gold Face Sweatshirt', 'sneo-joker-sweat.jpg', 'Gold stencil face print up front. Heavy cotton crew, relaxed fit.'],
+  ['Gold Dust Silhouette Sweatshirt', 'sneo-batman-sweat.jpg', 'Lone silhouette in a cloud of gold dust. Heavy cotton crew, relaxed fit.'],
+];
+async function catalogV2() {
+  const { tx } = require('./db');
+  await tx(async (q) => {
+    if (await q("SELECT 1 FROM products WHERE slug='deep-water-sweatshirt'").get()) return;
+    await q('UPDATE products SET active=0').run();
+    const iP = q('INSERT INTO products(slug,name,category,price,compare_at,description,tag,images) VALUES(?,?,?,?,?,?,?,?)');
+    const iV = q('INSERT INTO variants(product_id,size,color,color_hex,stock) VALUES(?,?,?,?,?)');
+    for (const [name, img, desc] of V2) {
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const pid = (await iP.run(slug, name, 'Graphic', 899, null, desc, 'NEW', JSON.stringify(['/uploads/' + img]))).lastInsertRowid;
+      for (const s of ['S', 'M', 'L', 'XL']) await iV.run(pid, s, 'Black', '#111111', 2);
+    }
+    console.log('seed: catalog v2 done');
+  });
+}
+module.exports.catalogV2 = catalogV2;
