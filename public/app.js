@@ -138,17 +138,14 @@ async function home() {
   const [ps] = await Promise.all([api('/products'), metaP]);
   const feat = ps.filter(p => p.tag).slice(0, 4), fresh = ps.slice(-4).reverse();
   main.innerHTML = `<div class="page">
-  <section class="hero"><h1><span>Wear</span><span class="o">it</span><span class="p">loud.</span></h1>
-  <p>Oversized. Graphic. Zero chill. Tees that talk before you do. Limited runs, no restocks.</p>
-  <a class="btn pink" href="#/shop">Shop the drop →</a>
-  <div class="sticker" aria-hidden="true">New<br>drop<br>live</div><div class="sticker b" aria-hidden="true">100%<br>cotton</div></section>
-  ${marq('FREE SHIPPING OVER ₹1499 ★ SNEO STUDIO ★ NO RESTOCKS ★ WEAR IT LOUD ★')}
-  <section class="wrap"><div class="sec-h rv"><h2>Featured <mark>fire</mark></h2><a class="btn sm" href="#/shop">See all</a></div>
+  <section class="hero"><span class="pill">Winter drop · Limited pieces</span><h1>Clothing beyond<br>the ordinary.</h1>
+  <p>Premium cotton, art-first prints, made in small runs. Once it's gone, it's gone.</p>
+  <a class="btn" href="#/shop">Shop now</a></section>
+  <section class="wrap"><div class="sec-h rv"><div><span class="pill">New Arrivals</span><h2>Featured Product</h2></div><a class="btn sm" href="#/shop">See all</a></div>
   <div class="grid four">${(feat.length ? feat : ps.slice(0, 4)).map(card).join('') || '<div class="empty">Drops loading soon</div>'}</div></section>
-  ${marq('NEW DROPS EVERY FRIDAY ★ GET IT BEFORE IT\'S GONE ★', 'pink rev')}
-  <section class="wrap"><div class="sec-h rv"><h2>Fresh <mark>off</mark> the press</h2></div>
+  <section class="wrap"><div class="sec-h rv"><div><span class="pill">Just dropped</span><h2>Fresh off the press</h2></div></div>
   <div class="grid four">${fresh.map(card).join('')}</div></section>
-  <section class="wrap"><div class="sec-h rv"><h2>Pick your lane</h2></div>
+  <section class="wrap"><div class="sec-h rv"><div><span class="pill">Explore</span><h2>Shop by category</h2></div></div>
   <div class="cats">${meta.categories.map(c => `<a class="cat rv" href="#/shop?category=${encodeURIComponent(c)}">${esc(c)}</a>`).join('')}</div></section></div>`;
 }
 
@@ -161,7 +158,7 @@ async function shop() {
   let ps = []; let err = '';
   try { ps = await api('/products' + (qs ? '?' + qs : '')); } catch (e) { err = e.message; }
   const radio = (name, items, render) => `<div class="chips"><label class="chip"><input type="radio" name="${name}" value="" ${!f[name] ? 'checked' : ''}>All</label>${items.map(i => render(i)).join('')}</div>`;
-  main.innerHTML = `<div class="page wrap"><div class="sec-h"><h1 style="font-size:clamp(3rem,10vw,7rem)">${esc(f.category || 'All tees')}</h1>
+  main.innerHTML = `<div class="page wrap"><div class="sec-h"><h1 style="font-size:clamp(3rem,10vw,7rem)">${esc(f.category || 'All products')}</h1>
   <button class="btn filtbtn" id="fOpen" aria-expanded="false" aria-controls="filters">Filters${Object.values(f).filter(Boolean).length ? ' (' + Object.values(f).filter(Boolean).length + ')' : ''}</button></div>
   <div class="shop"><form class="filters" id="filters" aria-label="Filters">
   <button type="button" class="btn sm close" id="fClose" style="float:right">Close</button>
